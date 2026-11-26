@@ -109,12 +109,55 @@ def test_failed_primary_inspect_uses_fallback(monkeypatch):
                 "content_type":"video","id":"DZdOSuOyu2E",
                 "duration":0,"duration_unknown":True,
                 "qualities":[0],"title":"공개 릴스"}
+    def reject_direct(url, limit):
+        raise social.SocialError("direct source unavailable")
     monkeypatch.setattr(server,"inspect_instagram_vx",reject)
+    monkeypatch.setattr(server,"inspect_social",reject_direct)
     monkeypatch.setattr(server,"inspect_reel_fallback",mirror_inspect)
     client=TestClient(server.app)
     resp=client.post("/api/inspect-social",json={"url":SAMPLE})
     assert resp.status_code==200,resp.text
     assert resp.json()["provider"]=="instagram_mirror"
+
+
+def test_public_post_direct_gallery_survives_preview_outage(monkeypatch, tmp_path):
+    url = "https://www.instagram.com/p/DirectTest01/"
+    calls = []
+
+    def preview_down(_url):
+        raise vx.InstagramVXError("unavailable")
+
+    def direct(canonical, limit):
+        calls.append(canonical)
+        assert canonical == url
+        return {"id": "DirectTest01", "title": "photo", "provider": "instagram_photo",
+                "site": "instagram", "content_type": "photo", "duration": 0,
+                "photo_count": 1, "qualities": []}
+
+    def download(canonical, folder, limit):
+        path = folder / "export.jpg"
+        path.write_bytes(b"\xff\xd8\xff" + bytes(2048))
+        return path, "photo.jpg"
+
+    monkeypatch.setattr(server, "inspect_instagram_vx", preview_down)
+    monkeypatch.setattr(server, "inspect_social", direct)
+    monkeypatch.setattr(server, "download_social_photos", download)
+    monkeypatch.setattr(server, "WORKDIR", tmp_path)
+    monkeypatch.setattr(server, "_cache", {})
+    client = TestClient(server.app)
+    info = client.post("/api/inspect-social", json={"url": url + "?fqnt=abc"})
+    assert info.status_code == 200 and info.json()["provider"] == "instagram_photo"
+    job = client.post("/api/jobs", json={"url": url, "provider": "instagram_photo",
+                                        "mode": "photos", "quality": 0})
+    assert job.status_code == 202
+    path = "/api/jobs/" + job.json()["id"]
+    for _ in range(40):
+        if client.get(path).json()["state"] == "ready":
+            break
+        time.sleep(.05)
+    result = client.get(path + "/file")
+    assert result.status_code == 200 and result.content.startswith(b"\xff\xd8\xff")
+    assert calls == [url]
 
 
 def test_fallback_downloads_reel_through_app(tmp_path,monkeypatch):

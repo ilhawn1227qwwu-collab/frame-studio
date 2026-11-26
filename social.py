@@ -137,8 +137,8 @@ def _video_info(url: str, site: str, post_id: str, duration_limit: int) -> dict:
         data = entries[0]
     if data.get("is_live") or data.get("live_status") in ("is_live", "is_upcoming"):
         raise SocialError("라이브 방송은 지원하지 않아요.")
-    duration = int(data.get("duration") or 0)
-    if duration <= 0 or duration > duration_limit:
+    duration = float(data.get("duration") or 0)
+    if not 0 <= duration <= duration_limit or (not duration and site != "instagram"):
         raise SocialError(f"최대 {duration_limit // 60}분 길이의 공개 영상만 지원해요.")
     formats = data.get("formats") or []
     video_formats = [f for f in formats if isinstance(f, dict) and f.get("vcodec") != "none"]
@@ -175,6 +175,7 @@ def _video_info(url: str, site: str, post_id: str, duration_limit: int) -> dict:
                        data.get("creator") or "")[:180],
         "thumbnail": thumb,
         "duration": duration,
+        "duration_unknown": not duration,
         "qualities": [max_height],
         "max_height": max_height,
         "note": "SNS가 제공하는 원본 영상 중 재생 가능한 형식을 자동으로 선택해요. 화질을 인위적으로 높이지 않으며, 로그인·서버 제한이 있으면 실패할 수 있어요.",

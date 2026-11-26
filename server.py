@@ -219,7 +219,7 @@ def _safe_error(exc: Exception) -> str:
     the video is private. In particular, cloud/datacenter IPs can receive
     this error for fully public Shorts and ordinary videos.
     """
-    message = str(exc).splitlines()[-1][:500]
+    message = (str(exc).strip().splitlines() or [''])[-1][:500]
     lower = message.lower()
     if ('not a bot' in lower or 'captcha' in lower or
             'unusual traffic' in lower or 'automated queries' in lower):
@@ -279,6 +279,7 @@ def _inspect_video(video_id: str, url: str) -> dict[str, Any]:
     if not qualities:
         qualities = [min(max_height, 1080)]
     data = {
+        'provider': 'youtube', 'site': 'youtube',
         'id': video_id,
         'title': str(info.get('title') or '제목 없는 영상')[:250],
         'channel': str(info.get('channel') or info.get('uploader') or '채널 정보 없음')[:180],
@@ -451,17 +452,6 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
                 return
             if not is_video:
                 raise InstagramVXError('이 게시물은 사진 묶음이에요. 사진 저장을 선택해 주세요.')
-            try:
-                probe = subprocess.run([
-                    'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
-                    '-of', 'default=nw=1:nk=1', str(source)
-                ], capture_output=True, text=True, timeout=16, check=True)
-                duration = float(probe.stdout.strip())
-            except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                raise InstagramVXError('인스타그램 영상의 재생 길이를 확인하지 못했어요.') from None
-            if not 0 < duration <= MAX_DURATION:
-                raise InstagramVXError('영상 재생 길이가 서버 제한을 초과했어요.')
-            start, end = 0.0, duration
         elif provider == 'instagram_photo':
             _update(job, progress=15, message='인스타그램 사진을 가져오는 중...')
             output, filename = download_social_photos(url, folder, MAX_FILE_BYTES)
@@ -479,18 +469,6 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
             _update(job, progress=5, message='X 공개 영상을 불러오는 중...')
             source = obtain_twitter_source(url, folder, MAX_FILE_BYTES,
                 lambda progress, message: _update(job, progress=progress, message=message))
-            if not duration:
-                try:
-                    probe = subprocess.run([
-                        'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
-                        '-of', 'default=nw=1:nk=1', str(source)
-                    ], capture_output=True, text=True, timeout=16, check=True)
-                    duration = float(probe.stdout.strip())
-                except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    raise TwitterError('X 영상 재생 길이를 확인하지 못했어요.') from None
-                if not 0 < duration <= MAX_DURATION:
-                    raise TwitterError('X 영상의 재생 길이가 서버 제한을 초과했어요.')
-                start, end = 0.0, duration
         elif provider == 'tikwm':
             source = obtain_tikwm_source(url, folder, MAX_FILE_BYTES,
                 lambda progress, message: _update(job, progress=progress, message=message))
@@ -511,9 +489,9 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
 
             opts: dict[str, Any] = {
                 'format': ('bestaudio/best' if mode == 'mp3' else
-                           'best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'
+                           'best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best/bestvideo'
                            if provider in ('tiktok', 'instagram', 'twitter') else
-                           f'bv*[height<={quality}]+ba/b[height<={quality}]'),
+                           f'bv*[height<={quality}]+ba/b[height<={quality}]/bv[height<={quality}]'),
                 'outtmpl': str(folder / 'source.%(ext)s'),
                 'merge_output_format': 'mkv',
                 'quiet': True, 'no_warnings': True, 'noplaylist': True,
@@ -523,16 +501,29 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
                 **_runtime_options(),
             }
             with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
+                if ydl.download([url]):
+                    raise RuntimeError('원본 파일을 내려받지 못했어요.')
 
             sources = [p for p in folder.iterdir() if p.is_file() and
-                       p.name.startswith('source.') and not p.suffix.endswith('part')]
+                       p.stem == 'source' and p.suffix.lower() not in ('.part', '.ytdl', '.tmp')]
             if not sources:
                 raise RuntimeError('원본 파일이 생성되지 않았어요.')
             source = max(sources, key=lambda p: p.stat().st_size)
 
         if source.stat().st_size > MAX_FILE_BYTES:
             raise RuntimeError('파일 크기 제한을 초과했어요.')
+        if not duration:
+            try:
+                probe = subprocess.run([
+                    'ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+                    '-of', 'default=nw=1:nk=1', str(source)
+                ], capture_output=True, text=True, timeout=16, check=True)
+                duration = float(probe.stdout.strip())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise SocialError('원본 영상의 재생 길이를 확인하지 못했어요.') from None
+            if not 0 < duration <= MAX_DURATION:
+                raise SocialError('영상 재생 길이가 서버 제한을 초과했어요.')
+            start, end = 0.0, duration
         _update(job, stage='converting', message=('MP3를 변환하는 중...' if mode == 'mp3'
                                                   else '원본 음성을 저장하는 중...' if mode in ('m4a', 'opus')
                                                   else 'MP4 파일을 완성하는 중...'), progress=80)
@@ -597,17 +588,44 @@ def inspect_alt(payload: InspectRequest) -> dict[str, Any]:
         raise HTTPException(422, str(exc)) from None
 
 
+def _instagram_info(url: str, provider: str | None = None) -> dict[str, Any]:
+    # Metadata only. Media URLs are resolved again by the downloader when needed.
+    key = 'instagram:' + url
+    with _lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < INSPECT_TTL:
+            if provider is None or hit[1]['provider'] == provider:
+                return hit[1].copy()
+    if provider == 'instagram_vx':
+        info = inspect_instagram_vx(url)
+    elif provider == 'instagram_mirror':
+        info = inspect_reel_fallback(url)
+    elif provider is not None:
+        info = inspect_social(url, MAX_DURATION)
+    else:
+        try:
+            info = inspect_instagram_vx(url)
+        except InstagramVXError:
+            try:
+                info = inspect_social(url, MAX_DURATION)
+            except SocialError as direct_error:
+                try:
+                    info = inspect_reel_fallback(url)
+                except (InstagramVXError, ReelFallbackError):
+                    raise direct_error from None
+    with _lock:
+        _cache[key] = (time.time(), info.copy())
+    return info
+
+
 @app.post('/api/inspect-social')
 def inspect_social_post(payload: InspectRequest) -> dict[str, Any]:
     """Detect public TikTok, Instagram, or X/Twitter posts without login."""
     _clean()
     try:
-        site, _, _ = normalize_social_url(payload.url)
+        site, url, _ = normalize_social_url(payload.url)
         if site == 'instagram':
-            try:
-                return inspect_instagram_vx(payload.url)
-            except InstagramVXError:
-                return inspect_reel_fallback(payload.url)
+            return _instagram_info(url)
         if site == 'twitter':
             try:
                 return inspect_twitter(payload.url, MAX_DURATION)
@@ -647,8 +665,7 @@ def create_job(payload: ExtractRequest) -> dict[str, Any]:
                 raise SocialError('영상 링크의 플랫폼이 선택한 추출 방식과 달라요.')
             info = (inspect_twitter(url, MAX_DURATION) if payload.provider == 'twitter_fx' else
                     inspect_tikwm(url) if payload.provider == 'tikwm' else
-                    inspect_instagram_vx(url) if payload.provider == 'instagram_vx' else
-                    inspect_reel_fallback(url) if payload.provider == 'instagram_mirror' else
+                    _instagram_info(url, payload.provider) if site == 'instagram' else
                     inspect_social(url, MAX_DURATION))
             if info['provider'] != payload.provider:
                 raise SocialError('게시물에서 선택한 파일 종류를 찾을 수 없어요.')
@@ -673,11 +690,9 @@ def create_job(payload: ExtractRequest) -> dict[str, Any]:
         raise HTTPException(400, '선택한 화질을 이 영상에서 사용할 수 없어요.')
     if payload.mode == 'mp3' and payload.quality not in BITRATES:
         raise HTTPException(400, '지원하지 않는 오디오 품질이에요.')
-    if payload.mode == 'photos' or payload.provider in ('instagram_vx', 'instagram_mirror') or (payload.provider == 'twitter_fx' and info.get('duration_unknown')):
-        if payload.provider in ('instagram_vx', 'instagram_mirror') and any(x.strip() not in ('', '0', '00:00', '00:00:00') for x in (payload.start, payload.end)):
-            raise HTTPException(400, '인스타그램 공개 미리보기 경로에서는 구간 자르기를 지원하지 않아요.')
-        if payload.provider == 'twitter_fx' and any(x.strip() not in ('', '0', '00:00', '00:00:00') for x in (payload.start, payload.end)):
-            raise HTTPException(400, '길이를 알 수 없는 X 영상에서는 구간 자르기를 지원하지 않아요.')
+    if payload.mode == 'photos' or info.get('duration_unknown'):
+        if info.get('duration_unknown') and any(x.strip() not in ('', '0', '00:00', '00:00:00') for x in (payload.start, payload.end)):
+            raise HTTPException(400, '길이를 알 수 없는 영상에서는 구간 자르기를 지원하지 않아요.')
         start, end = 0.0, 0.0
     else:
         start = parse_time(payload.start, default=0.0)
