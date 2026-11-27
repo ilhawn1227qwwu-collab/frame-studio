@@ -71,34 +71,26 @@ def run():
     log('info', http=code, mime=mime, **describe(info))
     if code != 200 or not info:
         return
-    code, job, mime = get_json('/api/v1/download', {'url':src,'format':'video','quality':'360p','outputFormat':'mp4'})
-    log('start', http=code, mime=mime, **describe(job))
-    if not 200 <= code < 300 or not job:
-        return
-    payload = job.get('data') if isinstance(job.get('data'),dict) else job
-    state = same(payload.get('statusUrl'))
-    if not state and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', str(payload.get('downloadId') or '')):
-        state = '/api/v1/download/' + payload['downloadId']
-    for _ in range(40):
-        if payload.get('status') == 'completed':
-            break
-        if not state or payload.get('status') == 'failed':
+    meta = info.get('data',{})
+    formats = meta.get('formats') or []
+    log('shape', duration=meta.get('durationSeconds') if isinstance(meta.get('durationSeconds'),(float,int)) else None,
+        resolutions=[str(x.get('resolution')) for x in formats[:80] if isinstance(x,dict) and re.fullmatch(r'[0-9xp ]{2,14}',str(x.get('resolution')) or '')][:12],
+        id_matches=meta.get('id')==video_id)
+    body = {'url':src,'format':'video','quality':'360p','outputFormat':'mp4'}
+    req = request.Request(ORIGIN+'/api/v1/download?wait=true&download=true',data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Accept':'*/*','User-Agent':'FrameStudio/1.8'})
+    try:
+        result = client.open(req,timeout=145)
+    except error.HTTPError as exc:
+        result = exc
+    with tempfile.TemporaryDirectory() as temp, result as res:
+        log('response', http=res.status, mime=res.headers.get_content_type(), length=res.headers.get('Content-Length'), redirect=bool(res.headers.get('Location')))
+        if res.status != 200 or res.headers.get_content_type()=='application/json':
+            try:
+                obj=json.loads(res.read(150000))
+            except ValueError:
+                return
+            log('detail', **describe(obj))
             return
-        time.sleep(4)
-        code, job, mime = get_json(state)
-        payload = job.get('data') if isinstance(job.get('data'),dict) else job
-        status = payload.get('status')
-        log('status', http=code, state=status if status in ('completed','failed','pending','processing','downloading','converting') else 'other', **describe(job))
-        if code != 200:
-            return
-    else:
-        return
-    path = same(payload.get('downloadUrl'))
-    if not path:
-        log('file_path', approved=False)
-        return
-    req = request.Request(ORIGIN+path, headers={'User-Agent':'FrameStudio/1.8'})
-    with tempfile.TemporaryDirectory() as temp, client.open(req,timeout=30) as res:
         target=Path(temp)/'test.mp4'
         n=0
         with target.open('wb') as out:
