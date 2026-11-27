@@ -31,6 +31,7 @@ COPY social.py .
 COPY twitter_x.py .
 COPY social_tikwm.py .
 COPY instagram_vx.py .
+COPY instagram_embed.py .
 COPY instagram_reel_fallback.py .
 COPY static/ ./static/
 COPY tools/ ./tools/

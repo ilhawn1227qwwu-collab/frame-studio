@@ -111,6 +111,7 @@ def test_failed_primary_inspect_uses_fallback(monkeypatch):
                 "qualities":[0],"title":"공개 릴스"}
     def reject_direct(url, limit):
         raise social.SocialError("direct source unavailable")
+    monkeypatch.setattr(server,"inspect_instagram_embed",reject)
     monkeypatch.setattr(server,"inspect_instagram_vx",reject)
     monkeypatch.setattr(server,"inspect_social",reject_direct)
     monkeypatch.setattr(server,"inspect_reel_fallback",mirror_inspect)
@@ -140,6 +141,7 @@ def test_public_post_direct_gallery_survives_preview_outage(monkeypatch, tmp_pat
         path.write_bytes(b"\xff\xd8\xff" + bytes(2048))
         return path, "photo.jpg"
 
+    monkeypatch.setattr(server, "inspect_instagram_embed", preview_down)
     monkeypatch.setattr(server, "inspect_instagram_vx", preview_down)
     monkeypatch.setattr(server, "inspect_social", direct)
     monkeypatch.setattr(server, "download_social_photos", download)

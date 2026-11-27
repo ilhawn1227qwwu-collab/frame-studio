@@ -31,6 +31,7 @@ from social import VIDEO_EXTS
 from social_tikwm import TikWMError, inspect as inspect_tikwm, obtain_source as obtain_tikwm_source
 from instagram_vx import InstagramVXError, inspect as inspect_instagram_vx, download as download_instagram_vx
 from instagram_reel_fallback import ReelFallbackError, inspect as inspect_reel_fallback, obtain_source as obtain_reel_fallback
+from instagram_embed import inspect as inspect_instagram_embed, download as download_instagram_embed
 from twitter_x import TwitterError, inspect as inspect_twitter, obtain_source as obtain_twitter_source
 
 try:
@@ -420,14 +421,19 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
     try:
         folder.mkdir(parents=True, exist_ok=False)
         _update(job, state='running', stage='downloading', message='원본 파일을 가져오는 중...', progress=2)
-        if provider in ('instagram_vx', 'instagram_mirror', 'instagram_photo', 'instagram_gallery_video'):
+        if provider in ('instagram_embed', 'instagram_vx', 'instagram_mirror', 'instagram_photo', 'instagram_gallery_video'):
             _update(job, progress=5, message='인스타그램 공개 원본을 불러오는 중...')
             def direct_gallery():
                 source, name = download_social_photos(url, folder, MAX_FILE_BYTES, job.media_count)
                 shutil.rmtree(folder / 'gallery', ignore_errors=True)
                 return source, name, source.suffix.lower() in VIDEO_EXTS
 
-            if provider in ('instagram_photo', 'instagram_gallery_video'):
+            if provider == 'instagram_embed':
+                source, file_name, is_video = download_instagram_embed(
+                    url, folder, MAX_FILE_BYTES,
+                    lambda progress, message: _update(job, progress=progress, message=message),
+                    job.media_count)
+            elif provider in ('instagram_photo', 'instagram_gallery_video'):
                 source, file_name, is_video = direct_gallery()
             elif provider == 'instagram_mirror':
                 source = obtain_reel_fallback(
@@ -594,23 +600,25 @@ def _instagram_info(url: str, provider: str | None = None) -> dict[str, Any]:
         if hit and time.time() - hit[0] < INSPECT_TTL:
             if provider is None or hit[1]['provider'] == provider:
                 return hit[1].copy()
-    if provider == 'instagram_vx':
-        info = inspect_instagram_vx(url)
-    elif provider == 'instagram_mirror':
-        info = inspect_reel_fallback(url)
-    elif provider is not None:
-        info = inspect_social(url, MAX_DURATION)
+    resolvers = {
+        'instagram_embed': inspect_instagram_embed,
+        'instagram_vx': inspect_instagram_vx,
+        'instagram': lambda raw: inspect_social(raw, MAX_DURATION),
+        'instagram_mirror': inspect_reel_fallback,
+    }
+    if provider:
+        info = resolvers.get(provider, resolvers['instagram'])(url)
     else:
-        try:
-            info = inspect_instagram_vx(url)
-        except InstagramVXError:
+        direct_error = None
+        for name, resolve in resolvers.items():
             try:
-                info = inspect_social(url, MAX_DURATION)
-            except SocialError as direct_error:
-                try:
-                    info = inspect_reel_fallback(url)
-                except (InstagramVXError, ReelFallbackError):
-                    raise direct_error from None
+                info = resolve(url)
+                break
+            except (InstagramVXError, SocialError, ReelFallbackError) as exc:
+                if name == 'instagram':
+                    direct_error = exc
+        else:
+            raise direct_error or SocialError('공개 게시물의 원본을 확인할 수 없어요.')
     with _lock:
         _cache[key] = (time.time(), info.copy())
     return info
@@ -651,7 +659,7 @@ def inspect_tikwm_post(payload: InspectRequest) -> dict[str, Any]:
 @app.post('/api/jobs', status_code=202)
 def create_job(payload: ExtractRequest) -> dict[str, Any]:
     _clean()
-    providers = ('youtube', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_gallery_video', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
+    providers = ('youtube', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_gallery_video', 'instagram_embed', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
     if payload.provider not in providers:
         raise HTTPException(400, '지원하지 않는 추출 방식이에요.')
     if payload.provider not in ('youtube', 'invidious'):

@@ -204,6 +204,10 @@ def _post_items(url: str, ident: str) -> list[dict]:
 def inspect(raw_url: str) -> dict:
     url, ident = _parse_post(raw_url)
     items = _post_items(url, ident)
+    return describe(ident, items, "instagram_vx")
+
+
+def describe(ident: str, items: list[dict], provider: str) -> dict:
     single_video = len(items) == 1 and items[0]["type"] == "video"
     count = len(items)
     return {
@@ -211,7 +215,7 @@ def inspect(raw_url: str) -> dict:
         "title": "Instagram 공개 릴스·영상" if single_video else "Instagram 사진·영상 게시물",
         "channel": "Instagram",
         "site": "instagram",
-        "provider": "instagram_vx",
+        "provider": provider,
         "content_type": "video" if single_video else "photo",
         "duration": 0,
         "duration_unknown": single_video,
@@ -219,16 +223,37 @@ def inspect(raw_url: str) -> dict:
         "max_height": 0,
         "photo_count": 0 if single_video else count,
         "gallery_has_video": not single_video and any(x["type"] == "video" for x in items),
-        "thumbnail": f"{BASE}/offload/{ident}?order=0&thumbnail=true",
-        "note": ("공개 미리보기 서비스(vxInstagram)에서 받은 파일을 FRAME STUDIO 안에서 저장해요. "
-                 "인스타그램 영상은 원본 형식으로, 여러 장의 게시물은 ZIP으로 저장합니다. "
-                 "게시물 링크가 이 서비스로 전달됩니다."),
+        "thumbnail": f"{BASE}/offload/{ident}?order=0&thumbnail=true" if provider == "instagram_vx" else "",
+        "note": ("인스타그램이 공개한 게시물에서 파일을 가져와요." if provider == "instagram_embed"
+                 else "공개 미리보기 서비스(vxInstagram)에서 받은 파일을 저장해요."),
     }
 
 
 def _download_item(ident: str, item: dict, output: Path,
                    size_limit: int, deadline: float,
                    progress: Callable[[int], None]) -> str:
+    if "cdn_url" in item:
+        target = item["cdn_url"]
+        if not _cdn_allowed(target):
+            raise InstagramVXError("인스타그램 원본 파일 주소를 확인할 수 없어요.")
+        response = None
+    else:
+        response, target = _preview_file(ident, item)
+    if response is None:
+        req = urllib.request.Request(target, headers={
+            "User-Agent": "FrameStudio/1.8.5", "Accept": "video/*,image/*,*/*",
+        })
+        try:
+            response = OPENER.open(req, timeout=24)
+        except urllib.error.HTTPError as error:
+            raise InstagramVXError(f"인스타그램 파일 서버가 요청을 거부했어요 (HTTP {error.code}).") from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise InstagramVXError("인스타그램 파일 서버에 연결할 수 없어요.") from None
+    with response:
+        return _receive(response, item, output, size_limit, deadline, progress)
+
+
+def _preview_file(ident: str, item: dict):
     # Only a verified shortcode + bounded index are inserted into the URL.
     offload = f"{BASE}/offload/{ident}?order={item['index']}"
     request = urllib.request.Request(offload, headers={
@@ -252,46 +277,40 @@ def _download_item(ident: str, item: dict, output: Path,
             response.close()
             raise InstagramVXError("미리보기 서버가 파일 데이터를 반환하지 않았어요.")
 
-    if response is None:
-        req = urllib.request.Request(target, headers={
-            "User-Agent": "Mozilla/5.0", "Accept": "video/*,image/*,*/*",
-        })
-        try:
-            response = OPENER.open(req, timeout=24)
-        except urllib.error.HTTPError as error:
-            raise InstagramVXError(f"인스타그램 파일 서버가 요청을 거부했어요 (HTTP {error.code}).") from None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise InstagramVXError("인스타그램 파일 서버에 연결할 수 없어요.") from None
+    return response, target
 
-    with response:
-        if response.status not in (200, 206):
-            raise InstagramVXError("인스타그램에서 파일 데이터를 받아오지 못했어요.")
-        ctype = response.headers.get("content-type", "").lower().split(";")[0]
-        expected_type = "video/" if item["type"] == "video" else "image/"
-        if not ctype.startswith(expected_type):
-            raise InstagramVXError("파일 종류가 게시물 정보와 일치하지 않아요.")
-        declared = response.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > size_limit:
-            raise InstagramVXError("원본 파일이 서버 용량 제한을 초과했어요.")
-        got = 0
-        with output.open("wb") as file:
-            while True:
-                if time.monotonic() > deadline:
-                    raise InstagramVXError("인스타그램 다운로드 제한 시간을 초과했어요.")
-                try:
-                    chunk = response.read(64 * 1024)
-                except (TimeoutError, OSError):
-                    raise InstagramVXError("인스타그램 파일 전송이 중단됐어요.") from None
-                if not chunk:
-                    break
-                got += len(chunk)
-                if got > size_limit:
-                    raise InstagramVXError("원본 파일이 서버 용량 제한을 초과했어요.")
-                file.write(chunk)
-                if declared.isdigit() and int(declared) > 0:
-                    progress(int(got * 100 / int(declared)))
-    if got < 256:
-        raise InstagramVXError("인스타그램 원본 파일이 비어 있어요.")
+
+def _receive(response, item, output, size_limit, deadline, progress):
+    if response.status not in (200, 206):
+        raise InstagramVXError("인스타그램에서 파일 데이터를 받아오지 못했어요.")
+    ctype = response.headers.get("content-type", "").lower().split(";")[0]
+    expected_type = "video/" if item["type"] == "video" else "image/"
+    if not ctype.startswith(expected_type):
+        raise InstagramVXError("파일 종류가 게시물 정보와 일치하지 않아요.")
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > size_limit:
+        raise InstagramVXError("원본 파일이 서버 용량 제한을 초과했어요.")
+    got = 0
+    with output.open("wb") as file:
+        while True:
+            if time.monotonic() > deadline:
+                raise InstagramVXError("인스타그램 다운로드 제한 시간을 초과했어요.")
+            try:
+                chunk = response.read(64 * 1024)
+            except (TimeoutError, OSError):
+                raise InstagramVXError("인스타그램 파일 전송이 중단됐어요.") from None
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > size_limit:
+                raise InstagramVXError("원본 파일이 서버 용량 제한을 초과했어요.")
+            file.write(chunk)
+            if declared.isdigit() and int(declared) > 0:
+                progress(int(got * 100 / int(declared)))
+    if got < 256 or (declared.isdigit() and got != int(declared)):
+        raise InstagramVXError("인스타그램 원본 파일을 끝까지 받지 못했어요.")
+    if response.status == 206 and response.headers.get("content-range") != f"bytes 0-{got - 1}/{got}":
+        raise InstagramVXError("인스타그램에서 파일의 일부만 반환했어요.")
     return ctype
 
 
@@ -307,6 +326,11 @@ def download(raw_url: str, folder: Path, max_file_bytes: int,
     """Return (output_path, filename, is_single_video)."""
     url, ident = _parse_post(raw_url)
     items = _post_items(url, ident)
+    return save_items(ident, items, folder, max_file_bytes, progress)
+
+
+def save_items(ident: str, items: list[dict], folder: Path, max_file_bytes: int,
+               progress: Callable[[int, str], None]) -> tuple[Path, str, bool]:
     if not items:
         raise InstagramVXError("인스타그램 게시물에 다운로드할 파일이 없어요.")
     one_video = len(items) == 1 and items[0]["type"] == "video"

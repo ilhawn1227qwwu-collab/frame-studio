@@ -132,6 +132,9 @@ def test_instagram_reels_and_gallery_api_in_site(tmp_path,monkeypatch):
         with zipfile.ZipFile(dest,"w") as z:z.writestr("photo1.jpg",b"image")
         return dest,"Instagram_photos.zip",False
 
+    def no_embed(_url):
+        raise vx.InstagramVXError("unavailable")
+    monkeypatch.setattr(server, "inspect_instagram_embed", no_embed)
     monkeypatch.setattr(server,"inspect_instagram_vx",fake_inspect)
     monkeypatch.setattr(server,"download_instagram_vx",fake_download)
     client=TestClient(server.app)
