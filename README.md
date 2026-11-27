@@ -93,7 +93,7 @@ python server.py
 - 정보 추출/미디어 다운로드: yt-dlp + `yt-dlp-ejs` (`yt-dlp[default]` 패키지 설치)
 - 형식 변환/구간 자르기: FFmpeg
 - 임시 파일: OS 임시 폴더의 `frame-studio-jobs/`, 완료 후 1시간 지나면 다음 API 요청 시 정리
-- 기본 실행: `127.0.0.1:8000`으로 PC 로컬에서만 접속. `FRAME_PUBLIC_MODE=1`을 설정하고 웹 호스팅에 올리면 외부 HTTPS 접속 가능. 외부 공개 시 `FRAME_SITE_PASSWORD` 필수(12자 이상).
+- 기본 실행: `127.0.0.1:8000`으로 PC 로컬에서만 접속. `FRAME_PUBLIC_MODE=1`을 설정하고 웹 호스팅에 올리면 외부 HTTPS 접속 가능. 현재 Render 배포는 `FRAME_LINK_ACCESS=1`로 링크를 가진 누구나 접속합니다. 비밀번호 방식으로 운영하려면 `FRAME_LINK_ACCESS=0`과 12자 이상의 `FRAME_SITE_PASSWORD`를 지정합니다.
 - 동시 작업 최대 2개, 영상 길이 최대 2시간, 원본 다운로드 파일 크기 최대 1GB, 다운로드 주소는 랜덤 토큰 사용.
 
 ## 문제 해결

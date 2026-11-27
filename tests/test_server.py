@@ -127,7 +127,7 @@ def test_public_mode_requires_password(tmp_path):
     import os
     import subprocess
     import sys
-    env = dict(os.environ, FRAME_PUBLIC_MODE='1', FRAME_SITE_PASSWORD='short')
+    env = dict(os.environ, FRAME_PUBLIC_MODE='1', FRAME_LINK_ACCESS='0', FRAME_SITE_PASSWORD='short')
     result = subprocess.run([sys.executable, '-c', 'import server'],
                             cwd=str(__import__('pathlib').Path(__file__).resolve().parents[1]),
                             env=env, capture_output=True, text=True)
@@ -156,7 +156,7 @@ for x in range(30):
     assert client.post('/api/inspect', headers=header, json={'url': 'junk'}).status_code == 400
 assert client.post('/api/inspect', headers=header, json={'url': 'junk'}).status_code == 429
 '''
-    env = dict(os.environ, FRAME_PUBLIC_MODE='1', FRAME_SITE_PASSWORD='correct-horse-battery-staple')
+    env = dict(os.environ, FRAME_PUBLIC_MODE='1', FRAME_LINK_ACCESS='0', FRAME_SITE_PASSWORD='correct-horse-battery-staple')
     result = subprocess.run([sys.executable, '-c', snippet],
                             cwd=str(__import__('pathlib').Path(__file__).resolve().parents[1]),
                             env=env, capture_output=True, text=True)
@@ -219,3 +219,24 @@ def test_youtube_primary_and_optional_routes_are_accessible():
     assert 'id="directBtn" type="submit"' in page and 'id="directAltBtn" type="submit"' in page
     assert 'WebDownloader' in page
     assert 'cobalt.tools' not in js
+
+
+def test_link_access_with_existing_password(monkeypatch):
+    import subprocess
+    import sys
+    monkeypatch.setenv('FRAME_PUBLIC_MODE', '1')
+    monkeypatch.setenv('FRAME_LINK_ACCESS', '1')
+    monkeypatch.setenv('FRAME_SITE_PASSWORD', 'previous-password')
+    snippet = """
+from fastapi.testclient import TestClient
+from server import app
+client = TestClient(app)
+for route in ('/', '/static/app.js', '/static/style.css'):
+    response = client.get(route)
+    assert response.status_code == 200
+    assert 'www-authenticate' not in response.headers
+for _ in range(10):
+    assert client.post('/api/inspect-youtube-export', json={'url': 'junk'}).status_code == 400
+assert client.post('/api/inspect-youtube-export', json={'url': 'junk'}).status_code == 429
+"""
+    subprocess.run([sys.executable, '-c', snippet], check=True)

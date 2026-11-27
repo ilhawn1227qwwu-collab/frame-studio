@@ -1,7 +1,7 @@
 """FRAME STUDIO — personal web media exporter.
 
 Download only content you have the rights and permission to save.
-Deployments intended for remote access require FRAME_PUBLIC_MODE and a password.
+Remote deployments support password access or explicitly enabled link access.
 """
 from __future__ import annotations
 
@@ -49,8 +49,9 @@ shutil.rmtree(WORKDIR, ignore_errors=True)
 WORKDIR.mkdir(parents=True, exist_ok=True)
 
 PUBLIC_MODE = os.getenv('FRAME_PUBLIC_MODE', '').lower() in ('1', 'true', 'yes')
-SITE_PASSWORD = os.getenv('FRAME_SITE_PASSWORD', '')
-if PUBLIC_MODE and len(SITE_PASSWORD) < 12:
+LINK_ACCESS = os.getenv('FRAME_LINK_ACCESS', '') == '1'
+SITE_PASSWORD = '' if LINK_ACCESS else os.getenv('FRAME_SITE_PASSWORD', '')
+if PUBLIC_MODE and not LINK_ACCESS and len(SITE_PASSWORD) < 12:
     raise RuntimeError('Public deployments require FRAME_SITE_PASSWORD of at least 12 characters.')
 MAX_DURATION = int(os.getenv('FRAME_MAX_DURATION', str(2 * 60 * 60)))
 MAX_FILE_BYTES = int(os.getenv('FRAME_MAX_FILE_BYTES', str(1024 * 1024 * 1024)))
@@ -74,7 +75,6 @@ _rate: dict[str, list[float]] = {}
 
 @app.middleware('http')
 async def access_control(request: Request, call_next):
-    # Render/Railway issue HTTPS URLs; password protection is required in public mode.
     if request.url.path != '/api/health' and SITE_PASSWORD:
         header = request.headers.get('authorization', '')
         expected = 'Basic ' + base64.b64encode(('frame:' + SITE_PASSWORD).encode('utf-8')).decode('ascii')
