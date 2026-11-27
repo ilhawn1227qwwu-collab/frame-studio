@@ -32,6 +32,7 @@ from social_tikwm import TikWMError, inspect as inspect_tikwm, obtain_source as 
 from instagram_vx import InstagramVXError, inspect as inspect_instagram_vx, download as download_instagram_vx
 from instagram_reel_fallback import ReelFallbackError, inspect as inspect_reel_fallback, obtain_source as obtain_reel_fallback
 from instagram_embed import inspect as inspect_instagram_embed, download as download_instagram_embed
+from youtube_export import ExportError, inspect as inspect_youtube_export, obtain_source as obtain_youtube_export
 from twitter_x import TwitterError, inspect as inspect_twitter, obtain_source as obtain_twitter_source
 
 try:
@@ -476,6 +477,12 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
         elif provider == 'tikwm':
             source = obtain_tikwm_source(url, folder, MAX_FILE_BYTES,
                 lambda progress, message: _update(job, progress=progress, message=message))
+        elif provider == 'youtube_export':
+            source = obtain_youtube_export(job.video_id, mode, quality, folder, MAX_FILE_BYTES,
+                lambda progress, message: _update(job, progress=progress, message=message))
+            video_codec, audio_codec = _media_codecs(source)
+            if not audio_codec or (mode == 'mp4' and not video_codec):
+                raise ExportError('다운로드 서버가 요청한 영상·음성 트랙을 모두 제공하지 않았어요.')
         elif provider == 'invidious':
             source = obtain_alternative_source(
                 job.video_id, mode, quality, folder,
@@ -545,7 +552,7 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
             job.message = '준비가 끝났어요. 파일을 저장할 수 있어요.'
             job.progress = 100
             job.finished = time.time()
-    except (AlternativeError, SocialError, TikWMError, InstagramVXError, ReelFallbackError, TwitterError) as exc:
+    except (AlternativeError, ExportError, SocialError, TikWMError, InstagramVXError, ReelFallbackError, TwitterError) as exc:
         _update(job, state='error', stage='error', error=str(exc),
                 message='외부 서버 처리에 실패했어요.', finished=time.time())
         shutil.rmtree(folder, ignore_errors=True)
@@ -579,6 +586,28 @@ def inspect(payload: InspectRequest) -> dict[str, Any]:
     _clean()
     video_id, url = canonical_url(payload.url)
     return _inspect_video(video_id, url)
+
+
+def _youtube_export_info(video_id: str) -> dict[str, Any]:
+    key = 'youtube_export:' + video_id
+    with _lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < INSPECT_TTL:
+            return hit[1].copy()
+    try:
+        info = inspect_youtube_export(video_id, MAX_DURATION)
+    except ExportError as exc:
+        raise HTTPException(422, str(exc)) from None
+    with _lock:
+        _cache[key] = (time.time(), info.copy())
+    return info
+
+
+@app.post('/api/inspect-youtube-export')
+def inspect_youtube_file(payload: InspectRequest) -> dict[str, Any]:
+    _clean()
+    video_id, _ = canonical_url(payload.url)
+    return _youtube_export_info(video_id)
 
 
 @app.post('/api/inspect-alt')
@@ -659,10 +688,10 @@ def inspect_tikwm_post(payload: InspectRequest) -> dict[str, Any]:
 @app.post('/api/jobs', status_code=202)
 def create_job(payload: ExtractRequest) -> dict[str, Any]:
     _clean()
-    providers = ('youtube', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_gallery_video', 'instagram_embed', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
+    providers = ('youtube', 'youtube_export', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_gallery_video', 'instagram_embed', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
     if payload.provider not in providers:
         raise HTTPException(400, '지원하지 않는 추출 방식이에요.')
-    if payload.provider not in ('youtube', 'invidious'):
+    if payload.provider not in ('youtube', 'youtube_export', 'invidious'):
         try:
             site, url, video_id = normalize_social_url(payload.url)
             expected_site = ('instagram' if payload.provider.startswith('instagram') else
@@ -679,7 +708,9 @@ def create_job(payload: ExtractRequest) -> dict[str, Any]:
             raise HTTPException(422, str(exc)) from None
     else:
         video_id, url = canonical_url(payload.url)
-        if payload.provider == 'invidious':
+        if payload.provider == 'youtube_export':
+            info = _youtube_export_info(video_id)
+        elif payload.provider == 'invidious':
             try:
                 info = inspect_alternative(video_id)
             except AlternativeError as exc:
