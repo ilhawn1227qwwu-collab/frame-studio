@@ -17,7 +17,7 @@ TEST_URL = f"https://www.youtube.com/shorts/{VIDEO_ID}"
 def sample_info():
     def media(typ, itag, bitrate, label=None):
         result = {
-            "url": f"https://yt.chocolatemoo53.com/latest_version?id={VIDEO_ID}&itag={itag}&local=true",
+            "url": f"https://invidious.f5.si/latest_version?id={VIDEO_ID}&itag={itag}&local=true",
             "type": typ, "bitrate": str(bitrate), "itag": str(itag)
         }
         if label:
@@ -190,12 +190,11 @@ def test_long_video_download_limits_are_bounded():
     assert alternative.MAX_TRANSFER_SECONDS >= 600
 
 
-def test_alternate_companion_hosts_are_strictly_limited():
-    for host in ["yt.chocolatemoo53.com", "yt-comp1.chocolatemoo53.com",
-                 "yt-comp2.chocolatemoo53.com", "yt-comp15.chocolatemoo53.com"]:
+def test_only_configured_instance_hosts_are_accepted():
+    for host in ["invidious.f5.si", "inv.nadeko.net"]:
         url = f"https://{host}/latest_version"
         assert alternative._validate_media_url(url) == url
-    for host in ["yt-comp1.chocolatemoo53.com.attacker.example",
+    for host in ["yt.chocolatemoo53.com", "yt-comp2.chocolatemoo53.com", "yt-comp1.chocolatemoo53.com.attacker.example",
                  "evil.chocolatemoo53.com", "yt-comp1.chocolatemoo53Xcom",
                  "yt-comp1.example.com"]:
         with pytest.raises(alternative.AlternativeError):
@@ -289,10 +288,10 @@ def test_official_instance_fallback_keeps_only_post_id_and_relative_media_hosts(
     monkeypatch.setattr(alternative, "OPENER", Opener())
     item = alternative._read_info(VIDEO_ID)
     assert len(seen) == 2
-    assert seen[0].startswith("https://yt.chocolatemoo53.com/")
-    assert seen[1].startswith("https://invidious.f5.si/")
+    assert seen[0].startswith("https://invidious.f5.si/")
+    assert seen[1].startswith("https://inv.nadeko.net/")
     assert all(VIDEO_ID in url and "test?" not in url for url in seen)
-    assert item["_frame_origin"] == "https://invidious.f5.si"
+    assert item["_frame_origin"] == "https://inv.nadeko.net"
     assert alternative._candidates(item, "video")
     assert alternative._candidates(item, "audio")
 
@@ -315,7 +314,7 @@ def test_empty_media_instance_falls_back(monkeypatch):
     monkeypatch.setattr(alternative, "OPENER", Opener())
     found = alternative._read_info(VIDEO_ID)
     assert len(calls) == 2
-    assert found["_frame_origin"] == "https://invidious.f5.si"
+    assert found["_frame_origin"] == "https://inv.nadeko.net"
 
 
 def test_all_external_servers_unreachable_is_explicit_and_bounded(monkeypatch):

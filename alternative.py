@@ -17,16 +17,11 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-INVIDIOUS_HOST = "yt.chocolatemoo53.com"
-COMPANION_HOST = "yt-comp2.chocolatemoo53.com"
-INVIDIOUS_ORIGIN = "https://" + INVIDIOUS_HOST
-# Published official Invidious instances only. Third-party access is opt-in.
-# https://docs.invidious.io/instances/
 INVIDIOUS_ORIGINS = (
-    INVIDIOUS_ORIGIN,
     "https://invidious.f5.si",
     "https://inv.nadeko.net",
 )
+INVIDIOUS_ORIGIN = INVIDIOUS_ORIGINS[0]
 INVIDIOUS_HOSTS = frozenset(urllib.parse.urlsplit(url).hostname for url in INVIDIOUS_ORIGINS)
 # The hard-coded three-minute pilot limit is no longer necessary.
 # Long videos may still exceed the file-size, network, or hosting constraints.
@@ -38,7 +33,6 @@ ALT_AUDIO_BYTES = min(110 * 1024 * 1024, ALT_MAX_MEDIA_BYTES)
 MAX_TRANSFER_SECONDS = 20 * 60
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 MAX_REDIRECTS = 3
-ALLOWED_HOSTS = frozenset((*INVIDIOUS_HOSTS, COMPANION_HOST))
 
 
 class AlternativeError(Exception):
@@ -57,9 +51,7 @@ def _validate_media_url(url: str) -> str:
     """Allowlist redirects even when the upstream metadata is malicious."""
     parts = urllib.parse.urlsplit(url)
     hostname = (parts.hostname or "").lower()
-    trusted_host = (hostname in INVIDIOUS_HOSTS or
-                    re.fullmatch(r"yt-comp[0-9]+\.chocolatemoo53\.com", hostname) is not None)
-    if (parts.scheme != "https" or not trusted_host
+    if (parts.scheme != "https" or hostname not in INVIDIOUS_HOSTS
             or parts.port not in (None, 443) or parts.username or parts.password):
         if os.getenv("FRAME_VERIFY_ALT") == "1":
             # Diagnostic logs contain hostname only; signed media URLs are never logged.
@@ -121,7 +113,7 @@ def _read_info(video_id: str) -> dict:
     raise AlternativeError(
         "연결한 외부 공개 영상 서버들이 현재 응답하지 않거나 이 영상을 제공하지 않아요. "
         "유튜브 링크나 영상 길이만의 문제는 아닐 수 있어요. "
-        "잠시 후 다시 시도하거나 아래 Cobalt 웹사이트를 이용해 보세요.")
+        "기본 ‘영상 불러오기’에서 WebDownloader로 저장할 수 있어요.")
 
 def _video_height(fmt: dict) -> int:
     match = re.search(r"(\d{3,4})p", str(fmt.get("qualityLabel") or fmt.get("resolution") or ""))

@@ -26,26 +26,20 @@ function detectPlatform(raw) {
 }
 function updatePlatformControls() {
   const platform = detectPlatform(elements.url.value.trim());
-  const social = platform === 'tiktok' || platform === 'instagram' || platform === 'twitter';
-  $('directAltBtn').classList.toggle('hidden', social);
-  const note = document.querySelector('.alt-privacy-inline');
-  if (note) note.classList.toggle('hidden', social);
+  const youtube = platform === 'youtube';
+  $('youtubeOptions').classList.toggle('hidden', !youtube);
+  $('youtubePrivacy').classList.toggle('hidden', !youtube);
   $('instagramPrivacy').classList.toggle('hidden', platform !== 'instagram');
   const xPrivacy = $('twitterPrivacy');
   if (xPrivacy) xPrivacy.classList.toggle('hidden', platform !== 'twitter');
 }
 elements.url.addEventListener('input', updatePlatformControls);
-function isServerBotBlock(message) {
-  return /유튜브가 이 서버의 접속|유튜브가 이 서버에 정상적인 재생 정보를|봇으로 판단|서버의 접근 제한/.test(message || '');
-}
 function showError(message) {
   elements.error.textContent = message;
   show(elements.error);
-  if (state.url && detectPlatform(state.url) === 'youtube' && isServerBotBlock(message)) show($('fallbackSection'));
 }
 function clearError() {
   hide(elements.error); elements.error.textContent = '';
-  hide($('fallbackSection')); hide($('fallbackJobBtn'));
   hide($('socialFallbackSection'));
 }
 function beginLookup(url) {
@@ -85,61 +79,6 @@ $('socialTikwmBtn').addEventListener('click', async () => {
   }
 });
 
-function openExternalFallback() {
-  // Opt-in browser navigation: only the YouTube URL, never our site password.
-  const original = (state.url || elements.url.value).trim();
-  try {
-    const u = new URL(original);
-    const allowed = ['youtube.com','www.youtube.com','m.youtube.com',
-      'music.youtube.com','youtu.be','www.youtu.be'];
-    if (!allowed.includes(u.hostname) || !['http:','https:'].includes(u.protocol)) {
-      return showError('유효한 유튜브 영상 주소를 입력해 주세요.');
-    }
-    const link = 'https://cobalt.tools/#' + encodeURIComponent(original);
-    window.open(link, '_blank', 'noopener,noreferrer');
-  } catch (_) {
-    showError('유효한 유튜브 영상 주소를 입력해 주세요.');
-  }
-}
-$('fallbackBtn').addEventListener('click', openExternalFallback);
-$('fallbackJobBtn').addEventListener('click', openExternalFallback);
-// The two in-page Invidious buttons were previously rendered but had no click
-// handlers, so a player-response extraction failure left users stuck.
-async function inspectYouTubeFallback() {
-  const url = elements.url.value.trim();
-  if (detectPlatform(url) !== 'youtube') {
-    showError('유효한 유튜브 영상 주소를 입력해 주세요.');
-    return;
-  }
-  const lookup = beginLookup(url);
-  const direct = $('directAltBtn'), alternate = $('alternateBtn');
-  setLoading(direct, true);
-  setLoading(alternate, true);
-  clearError();
-  try {
-    const info = await request('/api/inspect-alt', { url });
-    if (lookup !== state.lookup) return;
-    displayVideo(info);
-    elements.video.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  } catch (error) {
-    if (lookup !== state.lookup) return;
-    showError(error.message);
-    // An all-host failure is not fixable by clicking the same button again.
-    // Keep the separate provider link, but stop presenting a retry loop.
-    const description = $('fallbackDescription');
-    if (description && /외부 공개 영상 서버들이/.test(error.message)) {
-      description.textContent = '운영 서버에서 연결한 Invidious 경로들이 이 영상의 정보를 제공하지 못했어요. 같은 서버를 반복 호출해도 해결된다는 보장이 없습니다. 아래 Cobalt도 독립된 서비스이므로 성공을 보장하지 않아요.';
-      direct.classList.add('hidden');
-      alternate.classList.add('hidden');
-    }
-    show($('fallbackSection'));
-  } finally {
-    setLoading(direct, false);
-    setLoading(alternate, false);
-  }
-}
-$('directAltBtn').addEventListener('click', inspectYouTubeFallback);
-$('alternateBtn').addEventListener('click', inspectYouTubeFallback);
 async function request(url, data) {
   const response = await fetch(url, {
     method: 'POST',
@@ -177,13 +116,16 @@ function paintFormats() {
   const badge = document.createElement('span');
   badge.textContent = caption;
   $('qualityTitle').append(badge);
-  $('qualityNote').textContent = video ? '원본에서 제공하는 화질만 선택할 수 있어요'
+  $('qualityNote').textContent = video && state.info.provider === 'youtube_export' ? '선택한 화질 이내에서 원본에 맞춰 저장해요'
+    : video ? '원본에서 제공하는 화질만 선택할 수 있어요'
     : originalAudio ? '원본 음성을 재압축하지 않고 보존해요'
     : photo ? '사진 원본을 저장해요'
     : '출력 비트레이트를 높여도 원본 음질을 초과하지 않아요';
   const choices = video ? state.info.qualities : originalAudio || photo ? [0] : [128, 192, 320];
   elements.qualities.classList.toggle('original-quality', originalAudio || photo);
-  state.quality = video ? Math.max(...choices) : originalAudio || photo ? 0 : 320;
+  const defaultVideoQuality = state.info.provider === 'youtube_export' && choices.includes(360)
+    ? 360 : Math.max(...choices);
+  state.quality = video ? defaultVideoQuality : originalAudio || photo ? 0 : 320;
   elements.qualities.replaceChildren();
   for (const quality of choices) {
     const btn = document.createElement('button');
@@ -238,17 +180,17 @@ elements.form.addEventListener('submit', async (event) => {
   const url = elements.url.value.trim();
   if (!url) return showError('영상 주소를 입력해 주세요.');
   const lookup = beginLookup(url);
-  hide($('fallbackSection'));
-  const description = $('fallbackDescription');
-  if (description) description.textContent = '유튜브 직접 연결에 실패했습니다. 외부 Invidious 서버를 이용할 때는 영상 ID만 전달되며, 서버가 요청을 거절할 경우 실패합니다.';
-  $('alternateBtn').classList.remove('hidden');
   updatePlatformControls();
   setLoading(elements.inspect, true);
   elements.inspectLabel.textContent = '영상 확인 중...';
   try {
     const platform = detectPlatform(url);
     if (!platform) throw new Error('유튜브·틱톡·인스타그램·X(트위터) 게시물 주소를 입력해 주세요.');
-    const endpoint = platform === 'youtube' ? '/api/inspect' : '/api/inspect-social';
+    let endpoint = '/api/inspect-social';
+    if (platform === 'youtube') {
+      const routes = { directBtn: '/api/inspect', directAltBtn: '/api/inspect-alt' };
+      endpoint = routes[event.submitter?.id] || '/api/inspect-youtube-export';
+    }
     const info = await request(endpoint, { url });
     if (lookup !== state.lookup) return;
     displayVideo(info);
@@ -313,8 +255,6 @@ async function pollJob(jobId) {
     if (data.state === 'error') {
       show($('retryBtn'));
       if (state.info?.site === 'instagram' || state.info?.site === 'tiktok') showSocialFallback(state.info.site);
-      if (state.info?.provider === 'youtube' && isServerBotBlock(data.error)) show($('fallbackSection'));
-      $('fallbackJobBtn').classList.toggle('hidden', !(isServerBotBlock(data.error) || state.info?.provider === 'invidious'));
       setLoading(elements.export, false);
       return;
     }

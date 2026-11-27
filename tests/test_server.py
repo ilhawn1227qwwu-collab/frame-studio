@@ -180,12 +180,12 @@ def test_mobile_frontend_cache_busting_and_twitter_platform():
     """Old Android browser cache must not hide new supported platforms."""
     from fastapi.testclient import TestClient
     client = TestClient(app)
-    homepage = client.get('/?v=1.8.5')
+    homepage = client.get('/?v=1.8.6')
     assert homepage.status_code == 200
     assert homepage.headers.get('cache-control') == 'no-store, no-cache, must-revalidate'
-    assert '/static/app.js?v=1.8.5' in homepage.text
+    assert '/static/app.js?v=1.8.6' in homepage.text
     assert 'X(트위터)' in homepage.text
-    script = client.get('/static/app.js?v=1.8.5')
+    script = client.get('/static/app.js?v=1.8.6')
     assert script.status_code == 200
     assert script.headers.get('cache-control') == 'no-store, no-cache, must-revalidate'
     assert "'x.com'" in script.text and "return 'twitter'" in script.text
@@ -209,22 +209,13 @@ def test_youtube_player_response_failure_is_not_mislabeled_duration():
     assert "영상 길이와는 무관" in result
     assert "외부 서버" in result
 
-def test_invidious_fallback_buttons_have_real_click_handlers():
-    """Both previously inert buttons must lead to the manual, opt-in fallback."""
+def test_youtube_primary_and_optional_routes_are_accessible():
     from pathlib import Path
-    js = (Path(__file__).resolve().parents[1] / 'static' / 'app.js').read_text()
-    page = (Path(__file__).resolve().parents[1] / 'static' / 'index.html').read_text()
-    assert "request('/api/inspect-alt', { url })" in js
-    assert "$('directAltBtn').addEventListener('click', inspectYouTubeFallback)" in js
-    assert "$('alternateBtn').addEventListener('click', inspectYouTubeFallback)" in js
-    assert "유튜브가 이 서버에 정상적인 재생 정보를" in js
-    assert "v1.8.5" in page and "app.js?v=1.8.5" in page
-
-
-def test_exhausted_external_servers_stop_dead_end_retries():
-    """Never present a known broken Invidious retry loop as a working fix."""
-    from pathlib import Path
-    code = (Path(__file__).resolve().parents[1] / 'static' / 'app.js').read_text()
-    assert "direct.classList.add('hidden')" in code
-    assert "alternate.classList.add('hidden')" in code
-    assert "성공을 보장하지 않아요" in code
+    root = Path(__file__).resolve().parents[1] / 'static'
+    js = (root / 'app.js').read_text()
+    page = (root / 'index.html').read_text()
+    assert "routes[event.submitter?.id] || '/api/inspect-youtube-export'" in js
+    assert "directBtn: '/api/inspect'" in js and "directAltBtn: '/api/inspect-alt'" in js
+    assert 'id="directBtn" type="submit"' in page and 'id="directAltBtn" type="submit"' in page
+    assert 'WebDownloader' in page
+    assert 'cobalt.tools' not in js

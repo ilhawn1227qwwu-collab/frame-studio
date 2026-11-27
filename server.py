@@ -81,9 +81,9 @@ async def access_control(request: Request, call_next):
         if not secrets.compare_digest(header, expected):
             return JSONResponse({'detail': '사이트 암호를 입력해 주세요.'}, status_code=401,
                                 headers={'WWW-Authenticate': 'Basic realm="FRAME STUDIO", charset="UTF-8"'})
-    if PUBLIC_MODE and request.method == 'POST' and request.url.path in ('/api/inspect', '/api/inspect-alt', '/api/inspect-social', '/api/inspect-tikwm', '/api/jobs'):
+    if PUBLIC_MODE and request.method == 'POST' and request.url.path in ('/api/inspect', '/api/inspect-alt', '/api/inspect-youtube-export', '/api/inspect-social', '/api/inspect-tikwm', '/api/jobs'):
         key = request.url.path
-        limit, window = (10, 600) if key in ('/api/inspect-alt', '/api/inspect-social', '/api/inspect-tikwm') else (30, 600) if key == '/api/inspect' else (10, 3600)
+        limit, window = (10, 600) if key in ('/api/inspect-alt', '/api/inspect-youtube-export', '/api/inspect-social', '/api/inspect-tikwm') else (30, 600) if key == '/api/inspect' else (10, 3600)
         now = time.monotonic()
         with _lock:
             recent = [t for t in _rate.get(key, []) if now - t < window]
@@ -235,7 +235,7 @@ def _safe_error(exc: Exception) -> str:
             'unable to extract player response' in lower):
         return ('유튜브가 이 서버에 정상적인 재생 정보를 제공하지 않았어요. '
                 '영상 길이와는 무관하게 발생할 수 있는 추출 오류예요. '
-                '아래 외부 서버 불러오기를 시도해 주세요.')
+                '외부 서버를 이용하려면 ‘영상 불러오기’를 눌러 주세요.')
     if 'requested format is not available' in lower:
         return '선택한 화질을 제공하지 않아요. 다른 화질을 선택해 주세요.'
     if 'private video' in lower or 'sign in' in lower or 'login' in lower or 'age-restricted' in lower:

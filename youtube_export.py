@@ -168,7 +168,7 @@ def obtain_source(video_id: str, mode: str, quality: int, folder: Path, maximum:
     status_url = ""
     file_url = ""
     redirects = 0
-    progress(5, "다운로드 서버에서 원본을 준비하는 중...")
+    progress(5, "다운로드 서버에서 원본 파일을 준비하고 있어요. 몇 분 걸릴 수 있어요.")
     try:
         while time.monotonic() < deadline:
             timeout = min(DOWNLOAD_TIMEOUT, max(1, deadline - time.monotonic()))
@@ -196,6 +196,8 @@ def obtain_source(video_id: str, mode: str, quality: int, folder: Path, maximum:
                         raise ExportError("다운로드 서버에서 완성된 파일을 찾지 못했어요.")
                     endpoint = file_url
                     continue
+                if job.get("status") == "converting":
+                    progress(20, "다운로드 서버에서 파일을 변환하고 있어요.")
                 if job.get("statusUrl"):
                     status_url = _service_url(job["statusUrl"])
                 elif not status_url:

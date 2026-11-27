@@ -40,12 +40,13 @@ def metadata(**changes):
     return {'success': True, 'data': {**info, **changes}}
 
 
-def test_queued_file_is_polled_without_starting_another_job(monkeypatch, tmp_path):
+@pytest.mark.parametrize('queued_status', [202, 425])
+def test_queued_file_is_polled_without_starting_another_job(monkeypatch, tmp_path, queued_status):
     calls = []
     def exchange(url, body=None, *, timeout):
         calls.append((url, body))
         if len(calls) == 1:
-            return Response({'data': {'status':'pending', 'statusUrl':'/api/v1/download/test'}}, status=202)
+            return Response({'data': {'status':'pending', 'statusUrl':'/api/v1/download/test'}}, status=queued_status)
         if len(calls) == 2:
             return Response({'data': {'status':'completed', 'downloadUrl':'/api/files/test?token=opaque'}})
         return Response(b'bytes', 'video/mp4', length=5)
