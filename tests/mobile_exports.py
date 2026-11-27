@@ -1,9 +1,11 @@
 """Exercise mobile downloads in Chrome against local API fixtures."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -25,9 +27,30 @@ def check_downloads(page, temp):
     calls, jobs, errors = [], [], []
     page.on('pageerror', lambda exc: errors.append(str(exc)))
 
+    class FileServer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parts = self.path.strip('/').split('/')
+            if len(parts) != 4 or parts[:2] != ['api', 'jobs'] or parts[3] != 'file' or not parts[2].isdigit():
+                self.send_error(404)
+                return
+            job = jobs[int(parts[2]) - 1]
+            name, data = fixtures[job['mode']]
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Disposition', 'attachment; filename=' + name)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    http = ThreadingHTTPServer(('127.0.0.1', 0), FileServer)
+    Thread(target=http.serve_forever, daemon=True).start()
+
     def handle(route):
         url = urlsplit(route.request.url)
-        if url.hostname != 'verify.test':
+        if url.hostname != '127.0.0.1':
             return route.abort()
         path = url.path
         calls.append(path)
@@ -49,18 +72,14 @@ def check_downloads(page, temp):
             jobs.append(route.request.post_data_json)
             return route.fulfill(status=202, json={'id': str(len(jobs))})
         if path.endswith('/file'):
-            job = jobs[int(path.split('/')[3]) - 1]
-            name, data = fixtures[job['mode']]
-            return route.fulfill(body=data, headers={
-                'Content-Disposition': 'attachment; filename=' + name, 'Content-Type': 'application/octet-stream',
-            })
+            return route.continue_()
         if path.startswith('/api/jobs/'):
             running = calls.count(path) == 1
             return route.fulfill(json={'state': 'running' if running else 'ready', 'progress': 10 if running else 100})
         return route.fulfill(status=404)
 
     page.route('**/*', handle)
-    page.goto('http://verify.test/')
+    page.goto(f'http://127.0.0.1:{http.server_port}/')
     for url, endpoint, provider, mode, quality in [
         ('https://youtu.be/Test1234567?si=sample', '/api/inspect-youtube-export', 'youtube_export', 'mp4', 360),
         ('https://www.instagram.com/p/Example01/?fqnt=sample', '/api/inspect-social', 'instagram_embed', 'photos', 0),
@@ -85,6 +104,8 @@ def check_downloads(page, temp):
         page.locator(button).click()
         expect(page.locator('#optionsSection')).to_be_visible()
         assert calls.count(path) == 1
+    http.shutdown()
+    http.server_close()
     assert not errors, errors
 
 
