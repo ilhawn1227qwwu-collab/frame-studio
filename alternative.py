@@ -108,13 +108,14 @@ def _read_info(video_id: str) -> dict:
             raise AlternativeError(
                 f"현재 서버에서는 최대 {ALT_MAX_SECONDS // 60}분 길이의 영상을 지원해요. "
                 "영상 길이가 더 길면 별도 서버가 필요해요.")
-        if not isinstance(info.get("adaptiveFormats"), list):
-            continue
         # Needed for safely resolving host-relative '/latest_version' media URLs.
         info["_frame_origin"] = origin
         # An instance can reply 200 with an empty or unusable format list.
         # Do not let that hide potentially working streams on another host.
-        if not _candidates(info, "video") or not _candidates(info, "audio"):
+        videos = _candidates(info, "combined")
+        if _candidates(info, "audio"):
+            videos.extend(_candidates(info, "video"))
+        if not any(0 < _video_height(f) <= ALT_MAX_HEIGHT for f in videos):
             continue
         return info
     raise AlternativeError(
@@ -128,9 +129,10 @@ def _video_height(fmt: dict) -> int:
 
 
 def _candidates(info: dict, kind: str) -> list[dict]:
-    prefix = "video/" if kind == "video" else "audio/"
+    prefix = "audio/" if kind == "audio" else "video/"
+    key = "formatStreams" if kind == "combined" else "adaptiveFormats"
     result = []
-    for fmt in info.get("adaptiveFormats") or []:
+    for fmt in info.get(key) or []:
         if not isinstance(fmt, dict) or not str(fmt.get("type", "")).startswith(prefix):
             continue
         raw = fmt.get("url")
@@ -146,13 +148,15 @@ def _candidates(info: dict, kind: str) -> list[dict]:
 
 def inspect(video_id: str) -> dict:
     info = _read_info(video_id)
+    audios = _candidates(info, "audio")
+    videos = _candidates(info, "video") if audios else []
+    videos.extend(_candidates(info, "combined"))
     heights = sorted({
-        _video_height(fmt) for fmt in _candidates(info, "video")
+        _video_height(fmt) for fmt in videos
         if 0 < _video_height(fmt) <= ALT_MAX_HEIGHT
     })
-    if not heights or not _candidates(info, "audio"):
+    if not heights:
         raise AlternativeError("외부 서버에서 추출 가능한 영상·음성 형식을 찾지 못했어요.")
-    audios = _candidates(info, "audio")
     audio_modes = ["mp3"]
     if any("audio/mp4" in str(x.get("type", "")).lower() for x in audios):
         audio_modes.append("m4a")
@@ -181,6 +185,17 @@ def _bitrate(fmt: dict) -> int:
 
 def _choose_sources(info: dict, mode: str, quality: int) -> tuple[dict | None, dict]:
     audio = _candidates(info, "audio")
+    combined = [f for f in _candidates(info, "combined")
+                if 0 < _video_height(f) <= ALT_MAX_HEIGHT]
+    if mode == "mp4":
+        combined = [f for f in combined if _video_height(f) <= quality]
+        best = max(combined, key=_video_height, default=None)
+        separate_height = max((_video_height(f) for f in _candidates(info, "video")
+                               if _video_height(f) <= quality), default=0) if audio else 0
+        if best and _video_height(best) >= separate_height:
+            return None, best
+    elif mode == "mp3" and not audio and combined:
+        return None, min(combined, key=_video_height)
     if not audio:
         raise AlternativeError("외부 서버에서 오디오 형식을 찾지 못했어요.")
     aac = [f for f in audio if str(f.get("type", "")).lower().startswith("audio/mp4")]
@@ -273,6 +288,12 @@ def obtain_source(
     info = _read_info(video_id)
     video_format, audio_format = _choose_sources(info, mode, quality)
     origin = info.get("_frame_origin", INVIDIOUS_ORIGIN)
+    if video_format is None and audio_format["type"].startswith("video/"):
+        source = folder / "alt_combined.media"
+        _download(audio_format["url"], source, ALT_MAX_MEDIA_BYTES,
+                  lambda percent: update(5 + int(percent * .7), "원본 파일을 받아오는 중..."),
+                  origin=origin)
+        return source
     audio = folder / ("alt_audio.m4a" if "audio/mp4" in audio_format["type"] else "alt_audio.webm")
     update(5, "외부 서버에서 오디오를 가져오는 중...")
     _download(audio_format["url"], audio, ALT_AUDIO_BYTES,

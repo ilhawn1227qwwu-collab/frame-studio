@@ -1,6 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = { info: null, url: '', mode: 'mp4', quality: 720, jobId: null, pollTimer: null };
+const state = { info: null, url: '', mode: 'mp4', quality: 720, jobId: null, pollTimer: null, lookup: 0 };
 const elements = {
   form: $('inspectForm'), url: $('urlInput'), inspect: $('inspectBtn'), inspectLabel: $('inspectLabel'),
   error: $('errorBox'), video: $('videoSection'), options: $('optionsSection'),
@@ -48,6 +48,15 @@ function clearError() {
   hide($('fallbackSection')); hide($('fallbackJobBtn'));
   hide($('socialFallbackSection'));
 }
+function beginLookup(url) {
+  clearTimeout(state.pollTimer);
+  state.url = url;
+  state.info = null;
+  state.jobId = null;
+  hide(elements.video); hide(elements.options); hide(elements.progress);
+  setLoading(elements.export, false);
+  return ++state.lookup;
+}
 function showSocialFallback(platform) {
   if (platform !== 'tiktok') return;
   $('socialFallbackTitle').textContent = '틱톡이 처리 서버의 직접 연결을 거부하고 있어요';
@@ -58,15 +67,17 @@ function showSocialFallback(platform) {
 $('socialTikwmBtn').addEventListener('click', async () => {
   const url = elements.url.value.trim();
   if (detectPlatform(url) !== 'tiktok') return showError('틱톡 공개 영상 링크를 입력해 주세요.');
-  state.url = url;
+  const lookup = beginLookup(url);
   const button = $('socialTikwmBtn');
   setLoading(button, true);
   clearError();
   try {
     const info = await request('/api/inspect-tikwm', { url });
+    if (lookup !== state.lookup) return;
     displayVideo(info);
     elements.video.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
+    if (lookup !== state.lookup) return;
     showError(error.message);
     showSocialFallback('tiktok');
   } finally {
@@ -100,20 +111,18 @@ async function inspectYouTubeFallback() {
     showError('유효한 유튜브 영상 주소를 입력해 주세요.');
     return;
   }
-  if (state.pollTimer) clearTimeout(state.pollTimer);
-  state.url = url;
-  state.info = null;
-  state.jobId = null;
-  hide(elements.video); hide(elements.options); hide(elements.progress);
+  const lookup = beginLookup(url);
   const direct = $('directAltBtn'), alternate = $('alternateBtn');
   setLoading(direct, true);
   setLoading(alternate, true);
   clearError();
   try {
     const info = await request('/api/inspect-alt', { url });
+    if (lookup !== state.lookup) return;
     displayVideo(info);
     elements.video.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (error) {
+    if (lookup !== state.lookup) return;
     showError(error.message);
     // An all-host failure is not fixable by clicking the same button again.
     // Keep the separate provider link, but stop presenting a retry loop.
@@ -186,7 +195,8 @@ function paintFormats() {
     btn.addEventListener('click', () => { state.quality = quality; paintSelectedQuality(); });
     elements.qualities.append(btn);
   }
-  $('exportBtn').querySelector('span').textContent = photo ? '사진 저장 준비하기' : '파일 추출하기';
+  const galleryLabel = state.info.gallery_has_video ? '묶음 파일 준비하기' : '사진 저장 준비하기';
+  $('exportBtn').querySelector('span').textContent = photo ? galleryLabel : '파일 추출하기';
   paintSelectedQuality();
 }
 function paintSelectedQuality() {
@@ -227,9 +237,7 @@ elements.form.addEventListener('submit', async (event) => {
   event.preventDefault(); clearError();
   const url = elements.url.value.trim();
   if (!url) return showError('영상 주소를 입력해 주세요.');
-  if (state.pollTimer) clearTimeout(state.pollTimer);
-  state.url = url; state.info = null;
-  hide(elements.video); hide(elements.options); hide(elements.progress);
+  const lookup = beginLookup(url);
   hide($('fallbackSection'));
   const description = $('fallbackDescription');
   if (description) description.textContent = '유튜브 직접 연결에 실패했습니다. 외부 Invidious 서버를 이용할 때는 영상 ID만 전달되며, 서버가 요청을 거절할 경우 실패합니다.';
@@ -242,8 +250,12 @@ elements.form.addEventListener('submit', async (event) => {
     if (!platform) throw new Error('유튜브·틱톡·인스타그램·X(트위터) 게시물 주소를 입력해 주세요.');
     const endpoint = platform === 'youtube' ? '/api/inspect' : '/api/inspect-social';
     const info = await request(endpoint, { url });
+    if (lookup !== state.lookup) return;
     displayVideo(info);
-  } catch (error) { showError(error.message); const p = detectPlatform(url); if (p === 'tiktok' || p === 'instagram') showSocialFallback(p); }
+  } catch (error) {
+    if (lookup !== state.lookup) return;
+    showError(error.message); showSocialFallback(detectPlatform(url));
+  }
   finally { setLoading(elements.inspect, false); elements.inspectLabel.textContent = '영상 불러오기'; }
 });
 $('pasteBtn').addEventListener('click', async () => {
@@ -275,8 +287,19 @@ async function pollJob(jobId) {
   if (state.jobId !== jobId) return;
   try {
     const response = await fetch(`/api/jobs/${jobId}`, { cache: 'no-store' });
+    if (state.jobId !== jobId) return;
+    if ([401, 403, 404, 410].includes(response.status)) {
+      $('progressMessage').textContent = response.status === 401 || response.status === 403
+        ? '사이트 인증이 만료됐어요. 페이지를 새로고침하고 다시 로그인해 주세요.'
+        : '서버에 이 작업이 남아 있지 않아요. 다시 추출해 주세요.';
+      hide($('downloadLink'));
+      show($('retryBtn'));
+      setLoading(elements.export, false);
+      return;
+    }
     if (!response.ok) throw new Error('작업 상태를 확인하지 못했어요.');
     const data = await response.json();
+    if (state.jobId !== jobId) return;
     progressUpdate(data);
     if (data.state === 'ready') {
       const link = $('downloadLink');
@@ -290,20 +313,21 @@ async function pollJob(jobId) {
     if (data.state === 'error') {
       show($('retryBtn'));
       if (state.info?.site === 'instagram' || state.info?.site === 'tiktok') showSocialFallback(state.info.site);
-      if (isServerBotBlock(data.error) || state.info?.provider === 'invidious') show($('fallbackJobBtn'));
       if (state.info?.provider === 'youtube' && isServerBotBlock(data.error)) show($('fallbackSection'));
-      else hide($('fallbackJobBtn'));
+      $('fallbackJobBtn').classList.toggle('hidden', !(isServerBotBlock(data.error) || state.info?.provider === 'invidious'));
       setLoading(elements.export, false);
       return;
     }
     state.pollTimer = setTimeout(() => pollJob(jobId), 900);
   } catch (error) {
+    if (state.jobId !== jobId) return;
     $('progressMessage').textContent = `${error.message} 다시 확인 중...`;
     state.pollTimer = setTimeout(() => pollJob(jobId), 2300);
   }
 }
 elements.export.addEventListener('click', async () => {
   if (!state.info) return;
+  const lookup = state.lookup;
   clearError();
   if (!$('rightsCheck').checked) { showError('추출 권한 확인 항목에 체크해 주세요.'); return; }
   const trimmed = $('trimSwitch').checked;
@@ -325,12 +349,16 @@ elements.export.addEventListener('click', async () => {
       quality: state.quality,
       start, end,
     });
+    if (lookup !== state.lookup) return;
     state.jobId = data.id;
     show(elements.progress);
     progressUpdate({ progress: 0, message: '처리 작업이 시작됐어요.' });
     elements.progress.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     pollJob(data.id);
-  } catch (error) { showError(error.message); setLoading(elements.export, false); }
+  } catch (error) {
+    if (lookup !== state.lookup) return;
+    showError(error.message); setLoading(elements.export, false);
+  }
 });
 $('retryBtn').addEventListener('click', () => elements.export.click());
 async function checkRuntime() {

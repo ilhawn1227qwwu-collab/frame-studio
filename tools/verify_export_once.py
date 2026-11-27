@@ -1,5 +1,6 @@
 """Operator-only export check. No submitted URL, title, or credential is logged."""
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -7,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -24,6 +28,22 @@ def run():
     def log(site, stage, **fields):
         print('FRAME_EXPORT_CHECK ' + json.dumps(dict(site=site, stage=stage, **fields)), file=report)
 
+    def inspect_public_response(label, endpoint):
+        req = urllib.request.Request(endpoint, headers={'User-Agent': 'FRAME-STUDIO/1.8.5'})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                body = response.read(1_200_000)
+                markers = (b'media_attachments', b'EmbeddedMediaImage', b'edge_sidecar_to_children',
+                           b'video_url', b'og:video', b'og:image', b'"title"', b'"media_type"',
+                           b'LoginAndSignupPage', b'Page Not Found', b'Instagram Login')
+                dest = urllib.parse.urlsplit(response.geturl())
+                log(label, 'public_response', status=response.status, mime=response.headers.get_content_type(),
+                    login='/accounts/login' in dest.path, matches=[v.decode() for v in markers if v in body])
+        except urllib.error.HTTPError as exc:
+            log(label, 'public_response', status=exc.code)
+        except (OSError, ValueError):
+            log(label, 'public_response', status='network_error')
+
     with tempfile.TemporaryDirectory(prefix='frame-export-check-') as temp:
         # Importing server initializes its workdir. Isolate this process from live jobs.
         tempfile.tempdir = temp
@@ -31,13 +51,24 @@ def run():
         from fastapi import HTTPException
         from yt_dlp.version import __version__
 
-        for site in ('instagram', 'youtube'):
-            url = config[site]
+        canonical, post_id = server.normalize_social_url(config['instagram'])[1:]
+        player = server.canonical_url(config['youtube'])[1]
+        context = base64.urlsafe_b64encode(f'{post_id}&0&{canonical}'.encode()).decode().rstrip('=')
+        inspect_public_response('instagram_embed', canonical + 'embed/captioned/')
+        inspect_public_response('instagram_preview', 'https://www.vxinstagram.com/api/v1/statuses/' + context)
+        inspect_public_response('youtube_oembed', 'https://www.youtube.com/oembed?' + urllib.parse.urlencode({'url': player, 'format': 'json'}))
+        for site in ('instagram', 'youtube', 'youtube_alternate', 'instagram_control'):
+            url = config.get(site, config['youtube'])
             stage = 'inspect'
             log(site, 'start', version=__version__)
             try:
                 payload = server.InspectRequest(url=url)
-                info = server.inspect(payload) if site == 'youtube' else server.inspect_social_post(payload)
+                if site == 'youtube':
+                    info = server.inspect(payload)
+                elif site == 'youtube_alternate':
+                    info = server.inspect_alt(payload)
+                else:
+                    info = server.inspect_social_post(payload)
                 mode = 'photos' if info.get('content_type') == 'photo' else 'mp4'
                 qualities = info.get('qualities') or [0]
                 quality = max((n for n in qualities if n <= 360), default=min(qualities))

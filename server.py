@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from alternative import AlternativeError, inspect as inspect_alternative, obtain_source as obtain_alternative_source
 from social import SocialError, normalize_url as normalize_social_url, inspect as inspect_social, download_photos as download_social_photos
+from social import VIDEO_EXTS
 from social_tikwm import TikWMError, inspect as inspect_tikwm, obtain_source as obtain_tikwm_source
 from instagram_vx import InstagramVXError, inspect as inspect_instagram_vx, download as download_instagram_vx
 from instagram_reel_fallback import ReelFallbackError, inspect as inspect_reel_fallback, obtain_source as obtain_reel_fallback
@@ -125,6 +126,7 @@ class Job:
     output: Path | None = None
     filename: str | None = None
     finished: float | None = None
+    media_count: int | None = None
 
     def public(self) -> dict[str, Any]:
         return {
@@ -418,9 +420,16 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
     try:
         folder.mkdir(parents=True, exist_ok=False)
         _update(job, state='running', stage='downloading', message='원본 파일을 가져오는 중...', progress=2)
-        if provider in ('instagram_vx', 'instagram_mirror'):
+        if provider in ('instagram_vx', 'instagram_mirror', 'instagram_photo', 'instagram_gallery_video'):
             _update(job, progress=5, message='인스타그램 공개 원본을 불러오는 중...')
-            if provider == 'instagram_mirror':
+            def direct_gallery():
+                source, name = download_social_photos(url, folder, MAX_FILE_BYTES, job.media_count)
+                shutil.rmtree(folder / 'gallery', ignore_errors=True)
+                return source, name, source.suffix.lower() in VIDEO_EXTS
+
+            if provider in ('instagram_photo', 'instagram_gallery_video'):
+                source, file_name, is_video = direct_gallery()
+            elif provider == 'instagram_mirror':
                 source = obtain_reel_fallback(
                     url, folder, MAX_FILE_BYTES,
                     lambda progress, message: _update(job, progress=progress, message=message))
@@ -431,13 +440,15 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
                         url, folder, MAX_FILE_BYTES,
                         lambda progress, message: _update(job, progress=progress, message=message))
                 except InstagramVXError:
-                    if mode not in ('mp4', 'mp3'):
-                        raise
-                    _update(job, progress=5, message='첫 번째 서버가 실패해 다른 릴스 서버를 확인하고 있어요...')
-                    source = obtain_reel_fallback(
-                        url, folder, MAX_FILE_BYTES,
-                        lambda progress, message: _update(job, progress=progress, message=message))
-                    file_name, is_video = None, True
+                    if mode == 'photos' and '/p/' in urlsplit(url).path:
+                        source, file_name, is_video = direct_gallery()
+                    else:
+                        if mode not in ('mp4', 'mp3'):
+                            raise
+                        source = obtain_reel_fallback(
+                            url, folder, MAX_FILE_BYTES,
+                            lambda progress, message: _update(job, progress=progress, message=message))
+                        file_name, is_video = None, True
             if mode == 'photos':
                 if is_video:
                     raise InstagramVXError('게시물은 영상이에요. MP4를 선택해 주세요.')
@@ -446,25 +457,12 @@ def _process(job: Job, url: str, mode: str, quality: int, start: float,
                     job.filename = file_name
                     job.state = 'ready'
                     job.stage = 'ready'
-                    job.message = '인스타그램 사진 파일이 준비됐어요.'
+                    job.message = '인스타그램 파일이 준비됐어요.'
                     job.progress = 100
                     job.finished = time.time()
                 return
             if not is_video:
                 raise InstagramVXError('이 게시물은 사진 묶음이에요. 사진 저장을 선택해 주세요.')
-        elif provider == 'instagram_photo':
-            _update(job, progress=15, message='인스타그램 사진을 가져오는 중...')
-            output, filename = download_social_photos(url, folder, MAX_FILE_BYTES)
-            shutil.rmtree(folder / 'gallery', ignore_errors=True)
-            with _lock:
-                job.output = output
-                job.filename = filename
-                job.state = 'ready'
-                job.stage = 'ready'
-                job.message = '사진 저장 파일이 준비됐어요.'
-                job.progress = 100
-                job.finished = time.time()
-            return
         elif provider == 'twitter_fx':
             _update(job, progress=5, message='X 공개 영상을 불러오는 중...')
             source = obtain_twitter_source(url, folder, MAX_FILE_BYTES,
@@ -653,10 +651,10 @@ def inspect_tikwm_post(payload: InspectRequest) -> dict[str, Any]:
 @app.post('/api/jobs', status_code=202)
 def create_job(payload: ExtractRequest) -> dict[str, Any]:
     _clean()
-    providers = ('youtube', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
+    providers = ('youtube', 'invidious', 'tiktok', 'instagram', 'instagram_photo', 'instagram_gallery_video', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx')
     if payload.provider not in providers:
         raise HTTPException(400, '지원하지 않는 추출 방식이에요.')
-    if payload.provider in ('tiktok', 'instagram', 'instagram_photo', 'instagram_vx', 'instagram_mirror', 'tikwm', 'twitter', 'twitter_fx'):
+    if payload.provider not in ('youtube', 'invidious'):
         try:
             site, url, video_id = normalize_social_url(payload.url)
             expected_site = ('instagram' if payload.provider.startswith('instagram') else
@@ -702,7 +700,8 @@ def create_job(payload: ExtractRequest) -> dict[str, Any]:
     _ensure_deps()
     if not _slots.acquire(blocking=False):
         raise HTTPException(429, '현재 다른 작업을 처리 중이에요. 완료 후 다시 시도해 주세요.')
-    job = Job(id=uuid.uuid4().hex, video_id=video_id, title=info['title'])
+    job = Job(id=uuid.uuid4().hex, video_id=video_id, title=info['title'],
+              media_count=info.get('photo_count') if payload.mode == 'photos' else 1)
     with _lock:
         _jobs[job.id] = job
     try:

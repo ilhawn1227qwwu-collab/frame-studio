@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 import yt_dlp
 
 PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+VIDEO_EXTS = frozenset({".mp4", ".mov", ".webm"})
+GALLERY_EXTS = PHOTO_EXTS | VIDEO_EXTS
 PHOTO_MAX_COUNT = 12
 PHOTO_MAX_SINGLE = 18 * 1024 * 1024
 PHOTO_MAX_TOTAL = 96 * 1024 * 1024
@@ -93,14 +95,15 @@ def _gallery_base_args() -> list[str]:
     # A single post, 12 media items max; no profile, cookies, browser profile,
     # default configuration, shell interpolation or arbitrary user options.
     return [
-        "gallery-dl", "--config-ignore", "--no-input", "--no-postprocessors",
+        "gallery-dl", "--config-ignore", "--no-input",
         "--retries", "1", "--http-timeout", "14",
         "--range", f"1-{PHOTO_MAX_COUNT}",
-        "--filter", "extension in ('jpg','jpeg','png','webp')",
+        "--filter", "extension in ('jpg','jpeg','png','webp','mp4','mov','webm')",
     ]
 
 
-def _gallery_probe(url: str) -> int:
+def _gallery_probe(url: str) -> list[str]:
+    # --print uses gallery-dl's metadata postprocessor even with --no-download.
     cmd = _gallery_base_args() + ["--print", "{extension}", "--no-download", url]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True,
@@ -110,8 +113,8 @@ def _gallery_probe(url: str) -> int:
     if result.returncode != 0:
         # Instagram often requires authentication even for public posts.
         raise SocialError("인스타그램이 사진 접근을 거부했어요. 공개 게시물도 로그인 검사가 적용될 수 있어요.")
-    extensions = [line.strip().lower() for line in result.stdout.splitlines()]
-    return min(PHOTO_MAX_COUNT, sum(ext in ("jpg", "jpeg", "png", "webp") for ext in extensions))
+    extensions = ["." + line.strip().lower() for line in result.stdout.splitlines()]
+    return [ext for ext in extensions if ext in GALLERY_EXTS][:PHOTO_MAX_COUNT]
 
 
 def _video_info(url: str, site: str, post_id: str, duration_limit: int) -> dict:
@@ -186,15 +189,19 @@ def inspect(raw_url: str, duration_limit: int = SOCIAL_MAX_DURATION) -> dict:
     site, url, identifier = normalize_url(raw_url)
     if site == "instagram" and "/p/" in url:
         try:
-            count = _gallery_probe(url)
-            if count:
+            items = _gallery_probe(url)
+            if items:
+                count = len(items)
+                has_video = any(ext in VIDEO_EXTS for ext in items)
+                video = has_video and count == 1
                 return {
-                    "provider": "instagram_photo", "site": "instagram",
-                    "content_type": "photo", "id": identifier,
-                    "title": "Instagram 사진 게시물", "channel": "",
-                    "thumbnail": "", "duration": 0, "qualities": [],
-                    "photo_count": count,
-                    "note": f"사진 {count}장 확인. 한 장은 원본 이미지, 여러 장은 ZIP 파일로 저장해요.",
+                    "provider": "instagram_gallery_video" if video else "instagram_photo",
+                    "site": "instagram", "content_type": "video" if video else "photo",
+                    "id": identifier, "title": "Instagram 게시물", "channel": "",
+                    "thumbnail": "", "duration": 0, "duration_unknown": video,
+                    "qualities": [0] if video else [], "photo_count": 0 if video else count,
+                    "gallery_has_video": has_video and not video,
+                    "note": f"원본 파일 {count}개를 확인했어요. 여러 개는 게시물 순서대로 ZIP에 담아요.",
                 }
         except SocialError:
             # Video-only posts may not have any image. Try the video extractor.
@@ -202,15 +209,18 @@ def inspect(raw_url: str, duration_limit: int = SOCIAL_MAX_DURATION) -> dict:
     return _video_info(url, site, identifier, duration_limit)
 
 
-def download_photos(raw_url: str, directory: Path, limit_bytes: int) -> tuple[Path, str]:
+def download_photos(raw_url: str, directory: Path, limit_bytes: int,
+                    expected_count: int | None = None) -> tuple[Path, str]:
     site, url, identifier = normalize_url(raw_url)
     if site != "instagram" or "/p/" not in url:
         raise SocialError("인스타그램 사진 게시물 링크만 지원해요.")
     sources = directory / "gallery"
     sources.mkdir(parents=True, exist_ok=False)
+    file_limit = min(limit_bytes, PHOTO_MAX_TOTAL if expected_count == 1 else PHOTO_MAX_SINGLE)
     cmd = _gallery_base_args() + [
-        "--directory", str(sources),
-        "--filesize-max", str(PHOTO_MAX_SINGLE),
+        "--no-postprocessors", "--directory", str(sources),
+        "--filename", "{num:03}_{media_id}.{extension}",
+        "--filesize-max", str(file_limit),
         "--limit-rate", "4M",
         url,
     ]
@@ -219,28 +229,30 @@ def download_photos(raw_url: str, directory: Path, limit_bytes: int) -> tuple[Pa
                                 timeout=170, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise SocialError("사진을 가져오는 데 시간이 너무 오래 걸렸어요.") from None
-    images = sorted(p for p in sources.rglob("*") if
-                    p.is_file() and not p.is_symlink() and p.suffix.lower() in PHOTO_EXTS)
-    if not images:
+    media = sorted(p for p in sources.rglob("*") if
+                   p.is_file() and not p.is_symlink() and p.suffix.lower() in GALLERY_EXTS)
+    if result.returncode or not media or (expected_count is not None and len(media) != expected_count):
         raise SocialError(
-            "인스타그램 사진을 받지 못했어요. 서버의 로그인 검사 또는 게시물 공개 상태를 확인해 주세요."
+            "인스타그램 게시물의 원본을 모두 받지 못했어요. 일부 파일이 누락됐거나 용량 제한을 초과했을 수 있어요."
         )
-    if len(images) > PHOTO_MAX_COUNT:
-        raise SocialError("사진은 게시물당 최대 12장까지 지원해요.")
-    total = sum(p.stat().st_size for p in images)
+    if len(media) > PHOTO_MAX_COUNT:
+        raise SocialError("게시물당 최대 12개 파일을 지원해요.")
+    total = sum(p.stat().st_size for p in media)
     if total > PHOTO_MAX_TOTAL or total > limit_bytes or any(
-        p.stat().st_size > PHOTO_MAX_SINGLE for p in images
+        not 0 < p.stat().st_size <= (PHOTO_MAX_SINGLE if p.suffix.lower() in PHOTO_EXTS else file_limit)
+        for p in media
     ):
-        raise SocialError("사진 용량이 무료 서버의 다운로드 제한을 초과했어요.")
-    if len(images) == 1:
-        ext = images[0].suffix.lower()
-        target = directory / ("export" + ext)
-        shutil.copyfile(images[0], target)
+        raise SocialError("게시물 파일이 비어 있거나 용량 제한을 초과했어요.")
+    if len(media) == 1:
+        ext = media[0].suffix.lower()
+        target = directory / ("gallery_source" + ext)
+        media[0].replace(target)
         return target, f"Instagram_{identifier}{ext}"
     target = directory / "export.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
-        for i, photo in enumerate(images, 1):
-            archive.write(photo, arcname=f"Instagram_{identifier}_{i:02}{photo.suffix.lower()}")
+        for i, item in enumerate(media, 1):
+            archive.write(item, arcname=f"Instagram_{identifier}_{i:02}{item.suffix.lower()}")
     if target.stat().st_size > limit_bytes:
         raise SocialError("압축한 사진 파일이 서버 용량 제한을 초과했어요.")
-    return target, f"Instagram_{identifier}_{len(images)}photos.zip"
+    label = "photos" if all(p.suffix.lower() in PHOTO_EXTS for p in media) else "items"
+    return target, f"Instagram_{identifier}_{len(media)}{label}.zip"

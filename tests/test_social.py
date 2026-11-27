@@ -50,7 +50,7 @@ def test_private_feeds_and_unsafe_hosts_rejected(url):
 def test_instagram_photo_inspection(monkeypatch):
     def gallery(url):
         assert url == "https://www.instagram.com/p/AbCdE12345/"
-        return 5
+        return [".jpg"] * 5
     monkeypatch.setattr(social, "_gallery_probe", gallery)
     data = social.inspect("https://www.instagram.com/p/AbCdE12345/?igsh=tracking")
     assert data["provider"] == "instagram_photo"
@@ -60,7 +60,7 @@ def test_instagram_photo_inspection(monkeypatch):
 
 
 def test_instagram_video_fallback_when_no_photos(monkeypatch):
-    monkeypatch.setattr(social, "_gallery_probe", lambda url: 0)
+    monkeypatch.setattr(social, "_gallery_probe", lambda url: [])
     monkeypatch.setattr(social, "_video_info", lambda url,site,identifier,limit: {
         "provider":site, "content_type":"video", "id":identifier,
         "duration":20, "qualities":[720]})
@@ -86,15 +86,36 @@ def test_tiktok_video_information_extractor(monkeypatch):
     assert 1080 in d["qualities"]
 
 
-def test_gallery_probe_counts_image_extensions(monkeypatch):
+def test_gallery_probe_identifies_each_media_file(monkeypatch):
     monkeypatch.setattr(social.shutil,"which",lambda app: "/usr/bin/gallery-dl")
     def run(argv,**kwargs):
         assert argv[0]=="gallery-dl" and "--config-ignore" in argv
-        assert "--print" in argv and "--no-download" in argv
+        assert "--print" in argv and "--no-download" in argv and "--no-postprocessors" not in argv
         return SimpleNamespace(returncode=0,stdout="jpg\nmp4\nwebp\njpg\n",
                                stderr="")
     monkeypatch.setattr(social.subprocess,"run",run)
-    assert social._gallery_probe("https://www.instagram.com/p/AbCdE12345/")==3
+    assert social._gallery_probe("https://www.instagram.com/p/AbCdE12345/")==[".jpg", ".mp4", ".webp", ".jpg"]
+
+
+def test_instagram_gallery_modes(monkeypatch):
+    url = "https://www.instagram.com/p/GalleryTest1/"
+    monkeypatch.setattr(social, "_gallery_probe", lambda _: [".mp4"])
+    video = social.inspect(url)
+    assert video["provider"] == "instagram_gallery_video" and video["duration_unknown"]
+    monkeypatch.setattr(social, "_gallery_probe", lambda _: [".jpg", ".mp4"])
+    gallery = social.inspect(url)
+    assert gallery["provider"] == "instagram_photo" and gallery["gallery_has_video"]
+    assert gallery["photo_count"] == 2
+
+
+def test_incomplete_gallery_is_never_offered_for_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(social.shutil, "which", lambda _: "/usr/bin/gallery-dl")
+    def partial(argv, **kwargs):
+        (Path(argv[argv.index("--directory") + 1]) / "01.jpg").write_bytes(b"photo")
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(social.subprocess, "run", partial)
+    with pytest.raises(social.SocialError, match="모두 받지 못"):
+        social.download_photos("https://www.instagram.com/p/GalleryTest1/", tmp_path, 10000, 2)
 
 
 def test_instagram_photo_export_image_and_zip(tmp_path,monkeypatch):
@@ -128,7 +149,8 @@ def test_social_inspect_and_photo_job_end_to_end_mocked(tmp_path,monkeypatch):
         return {"id":identifier,"provider":"instagram_photo","site":"instagram",
                 "content_type":"photo","title":"사진 게시물","channel":"",
                 "duration":0,"qualities":[],"photo_count":2}
-    def fake_download(url,folder,limit):
+    def fake_download(url,folder,limit,expected_count):
+        assert expected_count == 2
         target=folder/"export.zip"
         with zipfile.ZipFile(target,"w") as archive:
             archive.writestr("photo_1.jpg",b"jpeg sample")

@@ -87,6 +87,25 @@ def test_third_party_inspection_requires_user_action(monkeypatch):
     assert client.post("/api/jobs", json={"url":TEST_URL, "provider":"invalid"}).status_code == 400
 
 
+def test_combined_video_without_adaptive_streams(monkeypatch, tmp_path):
+    info = sample_info()
+    info.pop("adaptiveFormats")
+    fmt = {"qualityLabel": "360p", "type": "video/mp4", "url": "/latest_version?itag=18"}
+    info["formatStreams"] = [fmt]
+    monkeypatch.setattr(alternative, "_read_info", lambda _: info)
+    assert alternative.inspect(VIDEO_ID)["qualities"] == [360]
+    assert alternative.inspect(VIDEO_ID)["audio_modes"] == ["mp3"]
+    calls = []
+    def download(url, output, maximum, update, *, origin):
+        calls.append(url)
+        output.write_bytes(b"combined stream")
+    monkeypatch.setattr(alternative, "_download", download)
+    for mode, quality in (("mp4", 360), ("mp3", 192)):
+        result = alternative.obtain_source(VIDEO_ID, mode, quality, tmp_path, lambda *_: None)
+        assert result.read_bytes() == b"combined stream"
+    assert calls == [fmt["url"], fmt["url"]]
+
+
 def test_alternative_mp4_and_mp3_job_api_without_network(monkeypatch, tmp_path):
     """Exercise the actual background job and FFmpeg export using synthetic media."""
     synthetic = tmp_path / "fixture.mkv"

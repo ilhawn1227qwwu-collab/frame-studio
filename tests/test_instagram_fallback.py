@@ -134,7 +134,8 @@ def test_public_post_direct_gallery_survives_preview_outage(monkeypatch, tmp_pat
                 "site": "instagram", "content_type": "photo", "duration": 0,
                 "photo_count": 1, "qualities": []}
 
-    def download(canonical, folder, limit):
+    def download(canonical, folder, limit, expected_count):
+        assert expected_count == 1
         path = folder / "export.jpg"
         path.write_bytes(b"\xff\xd8\xff" + bytes(2048))
         return path, "photo.jpg"
